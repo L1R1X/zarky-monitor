@@ -22,15 +22,21 @@ def send_telegram(text):
     ok=False
     for cid in [c.strip() for c in TELEGRAM_CHAT_ID.split(",") if c.strip()]:
         data=urllib.parse.urlencode({"chat_id":cid,"text":text,"parse_mode":"HTML"}).encode()
-        req=urllib.request.Request(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", data=data, headers={"User-Agent":"backlash"})
+        req=urllib.request.Request(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", data=data, headers={"User-Agent":"monitor"})
         try:
             with urllib.request.urlopen(req, timeout=15) as r:
                 ok=ok or json.load(r).get("ok")
                 print(f"  [TG] -> {cid}: ok")
         except Exception as e: print(f"  [TG] {cid}: {e}")
     return ok
+def get_name(it):
+    return it.get("name") or it.get("title") or "?"
+def get_price(it):
+    p=it.get("price")
+    if p is None: return "—"
+    return str(p)
 def main():
-    print(f"=== Zarky check {datetime.now(MSK).isoformat()} ===")
+    print(f"=== check {datetime.now(MSK).isoformat()} ===")
     state=load_state(); old=state.get("items",{})
     print(f"v baze {len(old)}")
     now={}
@@ -42,21 +48,40 @@ def main():
             print(f"  {name}: naydeno {len(items)} za {time.time()-t0:.1f}s")
         except Exception as e: print(f"  {name} propusk: {e}")
     new=[v for k,v in now.items() if k not in old]
-    price_drop=[(old[k],v) for k,v in now.items() if k in old and v.get("price") and old[k].get("price") and v["price"]<old[k]["price"]]
-    # bootstrap: first run old empty -> just save, don't spam 3793
+    # price drop only if both prices are comparable (int or string with digits)
+    price_drop=[]
+    for k,v in now.items():
+        if k not in old: continue
+        ov=old[k].get("price"); nv=v.get("price")
+        if ov is None or nv is None: continue
+        try:
+            # try numeric comparison if both are int or digit strings
+            if isinstance(ov, int) and isinstance(nv, int) and nv < ov:
+                price_drop.append((old[k], v))
+            elif isinstance(ov, str) and isinstance(nv, str):
+                # extract digits
+                import re
+                mo=re.search(r"[0-9,]+", ov); mn=re.search(r"[0-9,]+", nv)
+                if mo and mn:
+                    ovo=int(mo.group(0).replace(",", "")); nvo=int(mn.group(0).replace(",", ""))
+                    if nvo < ovo:
+                        price_drop.append((old[k], v))
+        except: pass
     if not old and new:
         print(f"bootstrap {len(new)} - skip telegram, just save")
         new=[]
     if new:
-        lines=[f"🆕 <b>Zarky — {len(new)} novinok TROUT</b>\n"]
+        shop=new[0].get("shop","") if new else ""
+        lines=[f"🆕 <b>{shop} — {len(new)} novinok</b>\n"]
         for it in new[:10]:
-            lines.append(f"• {it['name']}\n  ¥{it['price']:,}  🏬 {it['shop']}\n  {it['link']}\n")
+            lines.append(f"• {get_name(it)}\n  {get_price(it)}  🏬 {it['shop']}\n  {it['link']}\n")
         if len(new)>10: lines.append(f"... i esche {len(new)-10} sht.")
         send_telegram("\n".join(lines))
     if price_drop:
-        lines=[f"📉 <b>Snizhenie tseny — {len(price_drop)}</b>\n"]
+        shop=price_drop[0][1].get("shop","") if price_drop else ""
+        lines=[f"📉 <b>{shop} — Snizhenie tseny {len(price_drop)}</b>\n"]
         for o,n in price_drop[:10]:
-            lines.append(f"• {n['name']}\n  ¥{o['price']:,} → ¥{n['price']:,}  🏬 {n['shop']}\n  {n['link']}\n")
+            lines.append(f"• {get_name(n)}\n  {get_price(o)} → {get_price(n)}  🏬 {n['shop']}\n  {n['link']}\n")
         send_telegram("\n".join(lines))
     if not new and not price_drop: print("Izmeneniy net")
     state["items"]=now; save_state(state)
